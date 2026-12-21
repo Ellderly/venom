@@ -22,6 +22,8 @@ public class SymbioteData {
     public int roarCooldown;
     public int lashCooldown;
     public int devourCooldown;
+    public int sweepCooldown;
+    public int plungeCooldown;
     /** While &gt; 0 the symbiote is stunned (fire / sound) and cannot manifest. */
     public int weakened;
 
@@ -52,6 +54,8 @@ public class SymbioteData {
         buf.writeShort(d.roarCooldown);
         buf.writeShort(d.lashCooldown);
         buf.writeShort(d.devourCooldown);
+        buf.writeShort(d.sweepCooldown);
+        buf.writeShort(d.plungeCooldown);
         buf.writeShort(d.weakened);
     }, buf -> {
         SymbioteData d = new SymbioteData();
@@ -64,6 +68,8 @@ public class SymbioteData {
         d.roarCooldown = buf.readShort();
         d.lashCooldown = buf.readShort();
         d.devourCooldown = buf.readShort();
+        d.sweepCooldown = buf.readShort();
+        d.plungeCooldown = buf.readShort();
         d.weakened = buf.readShort();
         return d;
     });
@@ -115,6 +121,8 @@ public class SymbioteData {
         if (roarCooldown > 0) roarCooldown--;
         if (lashCooldown > 0) lashCooldown--;
         if (devourCooldown > 0) devourCooldown--;
+        if (sweepCooldown > 0) sweepCooldown--;
+        if (plungeCooldown > 0) plungeCooldown--;
         if (weakened > 0) weakened--;
     }
 }

@@ -5,6 +5,7 @@ import dev.ellderly.venom.VenomMod;
 import dev.ellderly.venom.client.ClientFx;
 import dev.ellderly.venom.client.Keys;
 import dev.ellderly.venom.client.LocalMovement;
+import dev.ellderly.venom.core.CombatProfile;
 import dev.ellderly.venom.core.ModRegistry;
 import dev.ellderly.venom.core.SymbioteData;
 import dev.ellderly.venom.core.SymbioteForm;
@@ -138,12 +139,31 @@ public final class Hud {
         ax = ability(g, font, ax, ay, 0, active.canSwing(), LocalMovement.state.swinging() ? 1 : 0, 0, Keys.SWING);
         ability(g, font, ax, ay, 3, active.canGlide(), LocalMovement.state.gliding() ? 1 : 0, 0, null);
 
+        if (active.atLeast(SymbioteForm.SUIT)) {
+            boolean full = active == SymbioteForm.VENOM;
+            CombatProfile sweep = CombatProfile.sweep(full), plunge = CombatProfile.plunge(full);
+            int next = combatBadge(g, font, x, y - 12, Keys.SWEEP, d.sweepCooldown, sweep.cooldown(),
+                    sweep.ready(mc.player.isCreative(), d.biomass, d.sweepCooldown));
+            combatBadge(g, font, next, y - 12, Keys.PLUNGE, d.plungeCooldown, plunge.cooldown(),
+                    plunge.ready(mc.player.isCreative(), d.biomass, d.plungeCooldown));
+        }
+
         // leap charge under the crosshair
         if (LocalMovement.leapCharge > 0.0F) {
             int cw = 40, cx = (w - cw) / 2, cy = h / 2 + 14;
             g.fill(cx - 1, cy - 1, cx + cw + 1, cy + 3, 0xAA000000);
             g.fill(cx, cy, cx + Math.round(cw * LocalMovement.leapCharge), cy + 2, LocalMovement.leapCharge >= 1.0F ? 0xFFFFFFFF : 0xFFB8BED2);
         }
+    }
+
+    private static int combatBadge(GuiGraphics g, Font font, int x, int y, KeyMapping key, int cooldown, int total, boolean ready) {
+        net.minecraft.network.chat.Component label = key.getTranslatedKeyMessage();
+        int width = Math.max(16, font.width(label) + 6);
+        g.fill(x, y, x + width, y + 10, 0xBB15151C);
+        g.fill(x, y + 9, x + Math.round(width * (1 - Mth.clamp(cooldown / (float) total, 0, 1))), y + 10,
+                ready ? 0xFFE0DFEC : 0xFF746B86);
+        g.drawString(font, label, x + (width - font.width(label))/2, y, ready ? 0xFFEEEDF6 : 0xFF8C8996, false);
+        return x + width + 3;
     }
 
     /** @param cooldown remaining cooldown, or (when max is 0) a flag: 1 = currently in use */

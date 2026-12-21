@@ -33,7 +33,7 @@ public final class Net {
 
     /** Client triggers an ability. */
     public record UseAbility(int ability) implements CustomPacketPayload {
-        public static final int LASH = 0, ROAR = 1, DEVOUR = 2, LEAP = 3;
+        public static final int LASH = 0, ROAR = 1, DEVOUR = 2, LEAP = 3, SWEEP = 4, PLUNGE = 5;
         public static final Type<UseAbility> TYPE = new Type<>(VenomMod.id("use_ability"));
         public static final StreamCodec<ByteBuf, UseAbility> CODEC = ByteBufCodecs.VAR_INT.map(UseAbility::new, UseAbility::ability);
 
@@ -56,7 +56,8 @@ public final class Net {
 
     /** Server tells clients to play a one-shot animation / effect on an entity. */
     public record Fx(int entityId, int kind, Vec3 pos) implements CustomPacketPayload {
-        public static final int ROAR = 0, BITE = 1, LASH = 2, LEAP = 3, SLAM = 4, TRANSFORM = 5, BOND = 6, SONIC = 7;
+        public static final int ROAR = 0, BITE = 1, LASH = 2, LEAP = 3, SLAM = 4, TRANSFORM = 5, BOND = 6, SONIC = 7, SWING_DENIED = 8,
+                SWEEP_WINDUP = 9, SWEEP_HIT = 10, PLUNGE_WINDUP = 11, PLUNGE_DROP = 12, PLUNGE_HIT = 13, COMBAT_CANCEL = 14;
         public static final Type<Fx> TYPE = new Type<>(VenomMod.id("fx"));
         public static final StreamCodec<ByteBuf, Fx> CODEC = StreamCodec.of((buf, p) -> {
             ByteBufCodecs.VAR_INT.encode(buf, p.entityId);
@@ -86,7 +87,7 @@ public final class Net {
     // ---------------------------------------------------------------------------------------------------- wiring
 
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar r = event.registrar("1");
+        PayloadRegistrar r = event.registrar("2");
         r.playToServer(RequestForm.TYPE, RequestForm.CODEC, (p, ctx) -> {
             if (ctx.player() instanceof ServerPlayer sp) SymbioteLogic.requestForm(sp, p.form());
         });

@@ -3,6 +3,7 @@ package dev.ellderly.venom.client;
 import dev.ellderly.venom.core.ModRegistry;
 import dev.ellderly.venom.core.MoveState;
 import dev.ellderly.venom.core.SurfaceMath;
+import dev.ellderly.venom.core.SwingPhysics;
 import dev.ellderly.venom.core.SymbioteData;
 import dev.ellderly.venom.core.SymbioteForm;
 import dev.ellderly.venom.network.Net;
@@ -58,12 +59,23 @@ public final class LocalMovement {
         chargeTicks = 0;
         pendingLeap = -1;
         clingVel = Vec3.ZERO;
+        ropeLength = 0;
+        swingInputTicks = obstructedChecks = 0;
+        swingBlock = null;
+        swingLevel = null;
+        jumpWasDown = sneakWasDown = swingWasDown = false;
+        reattachCooldown = stateTicks = airTicks = 0;
     }
 
     private static void setState(LocalPlayer p, MoveState next) {
         if (next.equals(state)) return;
         boolean modeChanged = next.mode() != state.mode();
         state = next;
+        if (!next.swinging()) {
+            swingBlock = null;
+            swingLevel = null;
+            obstructedChecks = 0;
+        }
         if (modeChanged) stateTicks = 0;
         // small hitbox while gliding; SPIN_ATTACK has the elytra dimensions without vanilla's crawl visuals
         p.setForcedPose(next.gliding() ? Pose.SPIN_ATTACK : null);
@@ -106,15 +118,22 @@ public final class LocalMovement {
             ballistic = false;
             leapCharge = 0;
             chargeTicks = 0;
+            swingInputTicks = 0;
             if (blocked) return;
         }
         boolean wet = p.isInWater() || p.isInLava();
 
         // ---- tendril swing ----
         if (state.swinging()) {
-            if (!swingKey || !form.canSwing() || p.level().getBlockState(BlockPos.containing(anchorProbe())).isAir()) releaseSwing(p);
-        } else if (swingPressed && form.canSwing() && !wet) {
-            tryStartSwing(p, form);
+            if (!swingKey || !form.canSwing() || !anchorStillUsable(p, form)) releaseSwing(p);
+        } else if (swingKey && form.canSwing() && !wet) {
+            // Give a near miss a short window to catch a roofline; never raycast continuously while R is held.
+            if (swingPressed) swingInputTicks = 6;
+            if (swingInputTicks > 0 && --swingInputTicks % 5 == 0) {
+                if (tryStartSwing(p, form)) swingInputTicks = 0;
+            }
+        } else {
+            swingInputTicks = 0;
         }
 
         switch (state.mode()) {
@@ -342,48 +361,82 @@ public final class LocalMovement {
 
     // ------------------------------------------------------------------------------------------------ swing
 
-    private static Vec3 anchorProbe() {
-        // sample slightly inside the block the tendril grabbed
-        return state.anchor().add(anchorInward);
+    private static BlockPos swingBlock;
+    private static Level swingLevel;
+    private static int swingInputTicks, obstructedChecks;
+    // Direct aim wins. Fallbacks search above and just to either side for a visible building edge.
+    private static final float[] AIM_LIFT = {0, 8, 17, 27, 40, 12, 12, 27, 27};
+    private static final float[] AIM_YAW =  {0, 0,  0,  0,  0, -8,  8, -8,  8};
+
+    private static boolean anchorStillUsable(LocalPlayer p, SymbioteForm form) {
+        if (swingLevel != p.level() || swingBlock == null || !p.level().hasChunkAt(swingBlock)
+                || p.level().getBlockState(swingBlock).getCollisionShape(p.level(), swingBlock).isEmpty()
+                || chest(p).distanceToSqr(state.anchor()) > Mth.square(form.tendrilRange() + 4.0)) return false;
+        if (stateTicks % 4 == 0) {
+            Vec3 c = chest(p);
+            BlockHitResult hit = p.level().clip(new ClipContext(c, state.anchor(), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p));
+            boolean blocked = hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(swingBlock)
+                    && hit.getLocation().distanceToSqr(state.anchor()) > 0.25;
+            obstructedChecks = blocked ? obstructedChecks + 1 : 0;
+        }
+        // Briefly brushing a corner is fine; don't keep swinging through a wall.
+        return obstructedChecks < 2;
     }
 
-    private static Vec3 anchorInward = Vec3.ZERO;
-
-    private static void tryStartSwing(LocalPlayer p, SymbioteForm form) {
+    private static boolean tryStartSwing(LocalPlayer p, SymbioteForm form) {
         double range = form.tendrilRange();
         Vec3 eye = p.getEyePosition();
         BlockHitResult found = null;
-        // aim assist: if the crosshair misses, look for something to grab above it
-        for (float lift : new float[]{0, 7, 14, 22, 32, 44}) {
-            Vec3 dir = Vec3.directionFromRotation(Mth.clamp(p.getXRot() - lift, -89.0F, 89.0F), p.getYRot());
+        for (int i = 0; i < AIM_LIFT.length; ++i) {
+            Vec3 dir = Vec3.directionFromRotation(Mth.clamp(p.getXRot() - AIM_LIFT[i], -89.0F, 89.0F), p.getYRot() + AIM_YAW[i]);
             BlockHitResult hit = p.level().clip(new ClipContext(eye, eye.add(dir.scale(range)), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p));
-            if (hit.getType() == HitResult.Type.BLOCK && (lift == 0 || hit.getLocation().y > p.getY() + 2.0)) {
+            if (hit.getType() == HitResult.Type.BLOCK && (i == 0 || hit.getLocation().y > p.getY() + 2.0)) {
                 found = hit;
                 break;
             }
         }
         if (found == null) {
-            ClientAnim.get(p).lash(eye.add(p.getLookAngle().scale(Math.min(range, 18.0))), nextRight);
-            return;
+            if (swingInputTicks == 5) ClientAnim.get(p).lash(eye.add(p.getLookAngle().scale(Math.min(range, 18.0))), nextRight);
+            return false;
         }
-        Vec3 anchor = found.getLocation();
-        anchorInward = SurfaceMath.normal(found.getDirection()).scale(-0.05);
-        ropeLength = Math.max(2.5, chest(p).distanceTo(anchor));
-        if (!p.onGround()) ropeLength *= 0.97;
+        Vec3 c = chest(p), anchor = found.getLocation();
+        swingBlock = found.getBlockPos().immutable();
+        swingLevel = p.level();
+        obstructedChecks = 0;
+        ropeLength = Math.clamp(c.distanceTo(anchor), SwingPhysics.MIN_LENGTH, range);
+        if (p.onGround() && anchor.y - c.y > 2.0) {
+            // A small, single takeoff for a high anchor; never stack extra speed on an airborne catch.
+            Vec3 v = p.getDeltaMovement();
+            p.setDeltaMovement(v.x, Math.max(0.36, v.y), v.z);
+        }
         ballistic = false;
         setState(p, MoveState.swing(anchor, nextRight));
         nextRight = !nextRight;
+        return true;
     }
 
     private static void releaseSwing(LocalPlayer p) {
-        Vec3 v = p.getDeltaMovement();
         if (!p.onGround()) {
-            v = v.scale(1.12);
-            if (v.y > -0.15) v = v.add(0, 0.2, 0);
-            p.setDeltaMovement(v);
+            Vec3 v = p.getDeltaMovement();
+            var carry = SwingPhysics.limited(v.x, v.y, v.z);
+            p.setDeltaMovement(carry.x(), carry.y(), carry.z());
             ballistic = true;
         }
+        reattachCooldown = 5;
+        swingInputTicks = 0;
         setState(p, MoveState.IDLE);
+    }
+
+    /** Discard prediction only for the rejected anchor, not a newer swing. Never echo a rejection back. */
+    public static void rejectSwing(LocalPlayer p, Vec3 rejected) {
+        if (!state.swinging() || !state.anchor().equals(rejected)) return;
+        state = MoveState.IDLE;
+        swingBlock = null;
+        swingLevel = null;
+        swingInputTicks = obstructedChecks = stateTicks = 0;
+        reattachCooldown = 5;
+        ballistic = false;
+        p.setForcedPose(null);
     }
 
     private static Vec3 steer(LocalPlayer p, Vec3 input, double accel) {
@@ -395,24 +448,24 @@ public final class LocalMovement {
         Vec3 anchor = state.anchor();
         Vec3 c = chest(p);
         double range = p.getData(ModRegistry.SYMBIOTE).activeForm().tendrilRange();
-        if (mc.options.keyJump.isDown()) ropeLength = Math.max(2.0, ropeLength - 0.45);
-        if (mc.options.keyShift.isDown()) ropeLength = Math.min(range, ropeLength + 0.45);
-        if (p.onGround() && c.distanceTo(anchor) < ropeLength - 0.3) return false; // slack rope on the ground: just walk
+        ropeLength = SwingPhysics.reel(ropeLength, range, mc.options.keyJump.isDown(), mc.options.keyShift.isDown());
+        if (p.onGround() && c.distanceTo(anchor) < ropeLength - 0.3) return false;
 
+        Vec3 wish = steer(p, input, 1.0);
         Vec3 v = p.getDeltaMovement();
-        v = v.add(0, -p.getGravity(), 0).add(steer(p, input, 0.035)).scale(0.993);
-        Vec3 next = c.add(v);
-        Vec3 off = next.subtract(anchor);
-        double dist = off.length();
-        if (dist > ropeLength) {
-            // rope is taut: keep us on the sphere around the anchor (the radial part of the velocity is absorbed)
-            v = anchor.add(off.scale(ropeLength / dist)).subtract(c);
-            double sp = v.length();
-            if (sp > 2.6) v = v.scale(2.6 / sp);
+        var next = SwingPhysics.step(c.x - anchor.x, c.y - anchor.y, c.z - anchor.z, v.x, v.y, v.z,
+                ropeLength, wish.x, wish.z, p.getGravity());
+        Vec3 move = new Vec3(next.x(), next.y(), next.z());
+        Vec3 before = p.position();
+        p.setDeltaMovement(move);
+        p.move(MoverType.SELF, move);
+        if (p.horizontalCollision || p.verticalCollision) {
+            // Keep velocity along a wall. Never store the blocked component as launch energy.
+            Vec3 moved = p.position().subtract(before);
+            p.setDeltaMovement(Math.abs(move.x - moved.x) > 1.0e-5 ? 0 : move.x,
+                    Math.abs(move.y - moved.y) > 1.0e-5 ? 0 : move.y,
+                    Math.abs(move.z - moved.z) > 1.0e-5 ? 0 : move.z);
         }
-        p.setDeltaMovement(v);
-        p.move(MoverType.SELF, v);
-        if (p.horizontalCollision || p.verticalCollision) p.setDeltaMovement(p.getDeltaMovement().scale(0.85));
         p.resetFallDistance();
         p.calculateEntityAnimation(false);
         return true;

@@ -6,8 +6,10 @@ import dev.ellderly.venom.core.MoveState;
 import dev.ellderly.venom.core.SymbioteData;
 import dev.ellderly.venom.core.SymbioteForm;
 import dev.ellderly.venom.network.Net;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -25,7 +27,13 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.List;
 import java.util.Map;
@@ -76,6 +84,9 @@ public final class SymbioteLogic {
         int whisperTimer = 600;
         int hungerWarn;
         int fireWarn;
+        BlockPos swingBlock;
+        ResourceKey<Level> swingDimension;
+        int blockedSwingChecks;
     }
 
     private static final Map<Player, Session> SESSIONS = new WeakHashMap<>();
@@ -278,15 +289,48 @@ public final class SymbioteLogic {
 
     // ------------------------------------------------------------------------------------------------ movement relay
 
+    private static boolean maySwing(ServerPlayer p) {
+        return p.isAlive() && !p.isSpectator() && !p.isPassenger() && !p.getAbilities().flying && !p.isFallFlying()
+                && !p.isSleeping() && !p.isInWater() && !p.isInLava();
+    }
+
+    /** Mirror the client's collision ray; a position inside the reach sphere alone isn't a valid anchor. */
+    private static BlockPos validateSwingAnchor(ServerPlayer p, Vec3 anchor, double range) {
+        Vec3 eye = p.getEyePosition();
+        Vec3 offset = anchor.subtract(eye);
+        double d2 = offset.lengthSqr();
+        // A little room for the movement packet in flight, not sixteen extra blocks of reach.
+        if (!Double.isFinite(d2) || d2 < 0.01 || d2 > Mth.square(range + 3.0)
+                || !p.level().hasChunkAt(BlockPos.containing(anchor))) return null;
+        Vec3 end = anchor.add(offset.scale(0.12 / Math.sqrt(d2)));
+        BlockHitResult hit = p.level().clip(new ClipContext(eye, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getLocation().distanceToSqr(anchor) <= 0.35 * 0.35
+                ? hit.getBlockPos().immutable() : null;
+    }
+
+    private static void rejectSwing(ServerPlayer p, Vec3 anchor) {
+        // Owner-only reconciliation; reuses the exact anchor as the prediction identifier.
+        PacketDistributor.sendToPlayer(p, new Net.Fx(p.getId(), Net.Fx.SWING_DENIED, anchor));
+    }
+
     public static void onMoveUpdate(ServerPlayer player, MoveState state) {
         SymbioteData d = data(player);
         SymbioteForm form = d.activeForm();
         boolean ok = switch (state.mode()) {
             case MoveState.CLING -> form.canCrawl() && state.face() >= 0 && state.face() < 6;
-            case MoveState.SWING -> form.canSwing() && state.anchor().distanceTo(player.position()) < form.tendrilRange() + 16.0;
+            case MoveState.SWING -> {
+                BlockPos block = form.canSwing() && maySwing(player) ? validateSwingAnchor(player, state.anchor(), form.tendrilRange()) : null;
+                Session s = session(player);
+                s.swingBlock = block;
+                s.swingDimension = player.level().dimension();
+                s.blockedSwingChecks = 0;
+                yield block != null;
+            }
             case MoveState.GLIDE -> form.canGlide();
-            default -> true;
+            case MoveState.NONE -> true;
+            default -> false;
         };
+        if (!ok && state.swinging()) rejectSwing(player, state.anchor());
         MoveState old = move(player);
         MoveState next = ok ? state : MoveState.IDLE;
         if (next.mode() != old.mode()) {
@@ -320,6 +364,8 @@ public final class SymbioteLogic {
         if (d.roarCooldown > 0) d.roarCooldown--;
         if (d.lashCooldown > 0) d.lashCooldown--;
         if (d.devourCooldown > 0) d.devourCooldown--;
+        if (d.sweepCooldown > 0) d.sweepCooldown--;
+        if (d.plungeCooldown > 0) d.plungeCooldown--;
         if (d.weakened > 0 && --d.weakened == 0) {
             dirty = true;
             whisper(player, "recover");
@@ -328,6 +374,28 @@ public final class SymbioteLogic {
         if (s.fireWarn > 0) s.fireWarn--;
 
         MoveState move = move(player);
+        if (move.swinging()) {
+            BlockPos b = s.swingBlock;
+            boolean valid = b != null && player.level().dimension().equals(s.swingDimension) && d.activeForm().canSwing()
+                    && maySwing(player) && player.level().hasChunkAt(b)
+                    && player.position().distanceToSqr(move.anchor()) <= Mth.square(d.activeForm().tendrilRange() + 7.0);
+            if (valid && player.tickCount % 4 == 0) {
+                valid = !player.level().getBlockState(b).getCollisionShape(player.level(), b).isEmpty();
+                Vec3 chest = player.position().add(0, player.getBbHeight() * 0.62, 0);
+                BlockHitResult hit = player.level().clip(new ClipContext(chest, move.anchor(), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
+                boolean blocked = hit.getType() == HitResult.Type.BLOCK && !hit.getBlockPos().equals(b)
+                        && hit.getLocation().distanceToSqr(move.anchor()) > 0.25;
+                s.blockedSwingChecks = blocked ? s.blockedSwingChecks + 1 : 0;
+                // Give the owning client time to send the release when it rounds a corner.
+                valid &= s.blockedSwingChecks < 3;
+            }
+            if (!valid) {
+                rejectSwing(player, move.anchor());
+                move = MoveState.IDLE;
+                setMove(player, move);
+                s.swingBlock = null;
+            }
+        }
         if (move.mode() != MoveState.NONE) {
             player.resetFallDistance();
             if (!d.activeForm().canCrawl()) setMove(player, MoveState.IDLE);

@@ -1,9 +1,11 @@
 package dev.ellderly.venom.client.dev;
 
 import dev.ellderly.venom.VenomMod;
+import dev.ellderly.venom.client.ClientAnim;
 import dev.ellderly.venom.client.Keys;
 import dev.ellderly.venom.client.LocalMovement;
 import dev.ellderly.venom.client.gui.FormWheelScreen;
+import dev.ellderly.venom.client.render.CombatBeat;
 import dev.ellderly.venom.core.ModRegistry;
 import dev.ellderly.venom.network.Net;
 import net.minecraft.client.CameraType;
@@ -14,6 +16,8 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
@@ -42,6 +46,9 @@ public final class AutoTest {
     private static int tick;
     private static int cursor;
     private static int next;
+    private static double caughtLength, reeledLength;
+    private static int combatChecks;
+    private static boolean sawCrescentContact, sawPlungeContact;
 
     public static void init() {
         NeoForge.EVENT_BUS.addListener(AutoTest::onTick);
@@ -101,6 +108,22 @@ public final class AutoTest {
         var d = mc().player.getData(ModRegistry.SYMBIOTE);
         VenomMod.LOGGER.info("[autotest] {}: bonded={} form={} prev={} transition={} weakened={} biomass={} hp={}/{}", what, d.bonded, d.form, d.prevForm,
                 d.transition, d.weakened, String.format("%.1f", d.biomass), String.format("%.1f", mc().player.getHealth()), String.format("%.1f", mc().player.getMaxHealth()));
+    }
+
+    private static float hp(String tag) {
+        MinecraftServer server = mc().getSingleplayerServer();
+        return server.submit(() -> {
+            ServerPlayer player = server.getPlayerList().getPlayers().getFirst();
+            var targets = player.level().getEntitiesOfClass(LivingEntity.class, new AABB(-4, -64, 32, 18, -36, 52),
+                    e -> e.getTags().contains(tag));
+            if (targets.size() != 1) throw new AssertionError("Expected one target: " + tag + " (found " + targets.size() + ")");
+            return targets.getFirst().getHealth();
+        }).join();
+    }
+
+    private static void combatCheck(boolean condition, String what) {
+        if (!condition) throw new AssertionError(what);
+        combatChecks++;
     }
 
     private static void script(String which) {
@@ -184,7 +207,23 @@ public final class AutoTest {
                 look(0, -32);
                 keys(true, false, false, true);
             });
-            at(3, () -> log("swing start"));
+            at(3, () -> {
+                if (!LocalMovement.state.swinging()) throw new AssertionError("R missed the overhead stone platform");
+                caughtLength = LocalMovement.ropeLength;
+                keys(true, true, false, true);
+                log("swing start");
+            });
+            at(3, () -> {
+                reeledLength = LocalMovement.ropeLength;
+                if (!LocalMovement.state.swinging() || reeledLength >= caughtLength - 0.1)
+                    throw new AssertionError("Space did not shorten the active rope");
+                keys(true, false, true, true);
+            });
+            at(3, () -> {
+                if (!LocalMovement.state.swinging() || LocalMovement.ropeLength <= reeledLength + 0.1)
+                    throw new AssertionError("Shift did not pay out the active rope");
+                keys(true, false, false, true);
+            });
             at(8, () -> {
                 keys(false, false, false, true);
                 look(90, 0);
@@ -198,7 +237,11 @@ public final class AutoTest {
                 look(0, 0);
                 keys(true, false, false, false);
             });
-            for (int i = 0; i < 3; i++) at(3, () -> log("released"));
+            at(2, () -> {
+                if (LocalMovement.state.swinging()) throw new AssertionError("R release left the player tethered");
+                log("released");
+            });
+            for (int i = 0; i < 2; i++) at(3, () -> log("released"));
             at(1, () -> keys(true, true, false, false));
             at(2, () -> keys(true, false, false, false));
             for (int i = 0; i < 4; i++) at(5, () -> log("glide"));
@@ -270,6 +313,49 @@ public final class AutoTest {
             at(3, () -> shot("42_fp_suit_swing"));
             at(20, () -> cmd("venom form venom"));
             at(20, () -> shot("43_fp_venom_transition"));
+        }
+        if (all || which.contains("combat")) {
+            at(5, () -> {
+                keys(false, false, false, false);
+                cmd("gamemode survival");
+                cmd("venom form venom");
+                cmd("venom biomass 100");
+                cmd("effect clear @s");
+                cmd("fill 1 -60 41 1 -56 44 minecraft:stone");
+                cmd("tp @s 0.5 -60 40.5 0 0");
+                cmd("summon minecraft:husk 0.5 -60 43.5 {NoAI:1b,Tags:[sweep_front]}");
+                cmd("summon minecraft:husk 0.5 -60 37.5 {NoAI:1b,Tags:[sweep_back]}");
+                cmd("summon minecraft:husk 2.5 -60 43.3 {NoAI:1b,Tags:[sweep_wall]}");
+                mc().options.setCameraType(CameraType.THIRD_PERSON_BACK);
+            });
+            at(75, () -> {
+                look(0, 0);
+                PacketDistributor.sendToServer(new Net.UseAbility(Net.UseAbility.SWEEP));
+            });
+            at(4, () -> shot("50_combat_crescent_windup"));
+            at(5, () -> shot("51_combat_crescent_contact"));
+            at(10, () -> {
+                combatCheck(sawCrescentContact, "No server-confirmed crescent contact animation");
+                combatCheck(hp("sweep_front") < 20, "The crescent missed its front target");
+                combatCheck(hp("sweep_back") == 20, "The crescent hit behind the player");
+                combatCheck(hp("sweep_wall") == 20, "The crescent hit through a stone wall");
+                combatCheck(mc().player.getData(ModRegistry.SYMBIOTE).sweepCooldown > 0, "The crescent cooldown didn't sync");
+            });
+            at(4, () -> {
+                cmd("summon minecraft:husk 10.5 -60 42.6 {NoAI:1b,Tags:[plunge_in]}");
+                cmd("summon minecraft:husk 10.5 -60 46.4 {NoAI:1b,Tags:[plunge_out]}");
+                cmd("tp @s 10.5 -48 40.5 0 18");
+            });
+            at(4, () -> PacketDistributor.sendToServer(new Net.UseAbility(Net.UseAbility.PLUNGE)));
+            at(4, () -> shot("52_combat_plunge_windup"));
+            at(12, () -> shot("53_combat_plunge_landing"));
+            at(15, () -> {
+                combatCheck(sawPlungeContact, "No server-confirmed plunge impact animation");
+                combatCheck(hp("plunge_in") < 20, "The plunge missed its nearby target");
+                combatCheck(hp("plunge_out") == 20, "The plunge hit outside the wave");
+                combatCheck(mc().player.getData(ModRegistry.SYMBIOTE).plungeCooldown > 0, "The plunge cooldown didn't sync");
+                if (combatChecks == 9) VenomMod.LOGGER.info("[autotest] combat PASS: all 9 gameplay assertions");
+            });
         }
         if (all || which.contains("loop")) {
             // gameplay loop: sonic emitter stuns, sneak-use tears the symbiote off, canister bonds, wild symbiote bonds
@@ -366,6 +452,9 @@ public final class AutoTest {
             return;
         }
         if (mc.isPaused()) return;
+        CombatBeat.Stage stage = ClientAnim.get(mc.player).combat.stage();
+        sawCrescentContact |= stage == CombatBeat.Stage.SWEEP_FOLLOW;
+        sawPlungeContact |= stage == CombatBeat.Stage.PLUNGE_LAND;
         tick++;
         while (cursor < STEPS.size() && STEPS.get(cursor).at <= tick) {
             try {

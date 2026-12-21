@@ -42,6 +42,7 @@ public final class VenomModel {
         geo.resetPose();
         follow(head, parent.head);
         follow(body, parent.body);
+        body.zRot += anim.torsoRoll(pt);
         follow(rightArm, parent.rightArm);
         follow(leftArm, parent.leftArm);
         follow(rightLeg, parent.rightLeg);
@@ -81,15 +82,30 @@ public final class VenomModel {
             tongue[i].yRot = 0.28F * Mth.sin(age * 0.26F * lash + i * 1.15F) * ext;
         }
 
-        // living tendrils on the back
+        // Under load the back tendrils trail the host rather than flapping like an idling suit.
+        // A delayed ripple travels from the shoulders down each chain after a landing.
+        TraversalBeat beat = anim.traversal;
+        float flow = Mth.lerp(pt, beat.oldDrive, beat.drive);
+        float recoil = Mth.lerp(pt, beat.oldImpact, beat.impact);
+        float turn = Mth.lerp(pt, beat.oldBank, beat.bank);
+        float catchPose = Mth.lerp(pt, beat.oldCatch, beat.catchPose);
         for (int i = 0; i < WISPS; i++) {
             for (int j = 0; j < 3; j++) {
                 ModelPart w = wisps[i][j];
                 float ph = age * (0.09F + 0.012F * i) + i * 1.7F + j * 0.9F;
-                w.xRot = (j == 0 ? 0.3F : 0.16F) + 0.26F * Mth.sin(ph) + roar * 0.3F;
-                w.yRot = (j == 0 ? (i % 2 == 0 ? -0.35F : 0.35F) * (i == 4 ? 0 : 1) : 0.0F) + 0.34F * Mth.sin(ph * 0.83F + 1.3F);
+                w.xRot = (j == 0 ? 0.3F : 0.16F) + (0.26F - .13F*flow)*Mth.sin(ph)
+                        + roar*.3F + flow*(j == 0 ? .58F : .18F) + catchPose*.15F
+                        + recoil*.32F*Mth.cos((1-recoil)*5F-j*.85F);
+                w.yRot = (j == 0 ? (i % 2 == 0 ? -0.35F : 0.35F) * (i == 4 ? 0 : 1) : 0.0F) + (.34F-.15F*flow)*Mth.sin(ph*.83F+1.3F) + turn*(j == 0 ? .26F : .12F);
             }
         }
+    }
+
+    public void renderEyes(PoseStack ps, VertexConsumer buffer, int light, int overlay) {
+        ps.pushPose();
+        head.translateAndRotate(ps);
+        geo.eyeShell().render(ps, buffer, light, overlay);
+        ps.popPose();
     }
 
     public void render(PoseStack poseStack, VertexConsumer buffer, int light, int overlay, int color) {

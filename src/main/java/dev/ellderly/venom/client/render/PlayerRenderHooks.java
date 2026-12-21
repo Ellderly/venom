@@ -2,6 +2,7 @@ package dev.ellderly.venom.client.render;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import dev.ellderly.venom.client.ClientAnim;
+import dev.ellderly.venom.core.CombatProfile;
 import dev.ellderly.venom.core.ModRegistry;
 import dev.ellderly.venom.core.MoveState;
 import dev.ellderly.venom.core.SurfaceMath;
@@ -22,6 +23,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderArmEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
@@ -140,6 +142,35 @@ public final class PlayerRenderHooks {
         ModelPart vanillaArm = right ? model.rightArm : model.leftArm;
         vanillaArm.xRot = 0.0F;
 
+        // First-person bare arms use a separate vanilla pass, not the third-person skeleton.
+        // Keep item handling untouched; the suit wrist recoils on catch, then rolls on release.
+        float wristPitch = 0, wristRoll = 0;
+        if (skinHidden) {
+            ClientAnim anim = ClientAnim.get(player);
+            TraversalBeat beat = anim.traversal;
+            float direction = right ? 1 : -1;
+            float line = Mth.lerp(pt, anim.swingO, anim.swing);
+            float load = Mth.lerp(pt, beat.oldCatch, beat.catchPose);
+            float letGo = Mth.lerp(pt, beat.oldRelease, beat.release);
+            if (right == anim.anchorRight) {
+                wristPitch = -.16F*line-.18F*load+.14F*letGo;
+                wristRoll = direction*(.07F*line+.12F*letGo);
+            }
+            float attack = anim.combat.weight(pt);
+            switch (anim.combat.stage()) {
+                case SWEEP_CHARGE -> {
+                    if (right) { wristPitch += .32F*attack; wristRoll -= .31F*attack; }
+                }
+                case SWEEP_FOLLOW -> {
+                    if (right) { wristPitch -= .30F*attack; wristRoll += .48F*anim.combat.arc(pt)*attack; }
+                }
+                case PLUNGE_CHARGE -> { wristPitch -= .36F*attack; wristRoll += direction*.17F*attack; }
+                case PLUNGE_FALL -> { wristPitch -= .17F*attack; }
+                case PLUNGE_LAND -> { wristPitch += .36F*attack; wristRoll += direction*.11F*attack; }
+                default -> {}
+            }
+        }
+
         if (upper == SymbioteForm.SUIT || lower == SymbioteForm.SUIT) {
             ResourceLocation tex = lower == SymbioteForm.SUIT ? SymbioteLayer.SUIT : SymbioteLayer.frame(false, cov);
             SymbioteLayer layer = layerOf(renderer);
@@ -147,6 +178,8 @@ public final class PlayerRenderHooks {
                 ModelPart arm = right ? layer.suit.rightArm : layer.suit.leftArm;
                 arm.copyFrom(vanillaArm);
                 arm.visible = true;
+                arm.xRot += wristPitch;
+                arm.zRot += wristRoll;
                 arm.render(ps, buffers.getBuffer(RenderType.entityCutoutNoCull(tex)), light, OverlayTexture.NO_OVERLAY);
                 any = true;
             }
@@ -160,8 +193,8 @@ public final class PlayerRenderHooks {
                 arm.x = vanillaArm.x + (right ? 1.2F : -1.2F);
                 arm.y = vanillaArm.y + 0.5F;
                 arm.z = vanillaArm.z;
-                arm.xRot = 0.0F;
-                arm.zRot = vanillaArm.zRot;
+                arm.xRot = wristPitch;
+                arm.zRot = vanillaArm.zRot + wristRoll;
                 arm.yRot = vanillaArm.yRot;
                 arm.render(ps, buffers.getBuffer(RenderType.entityCutoutNoCull(tex)), light, OverlayTexture.NO_OVERLAY);
                 any = true;
@@ -217,6 +250,18 @@ public final class PlayerRenderHooks {
                 double rope = p == mc.player ? dev.ellderly.venom.client.LocalMovement.ropeLength : hand.distanceTo(anchor);
                 float slack = (float) Mth.clamp((rope - hand.distanceTo(anchor)) / Math.max(rope, 1.0) * 2.5, 0.0, 1.0);
                 TendrilRenderer.draw(ps, buffers, cam, hand, anchor, ext, ms.swinging() ? slack : 0.6F, time, radius, light(mc, hand));
+                drew = true;
+            }
+            float crescent = a.combat.tendril(pt);
+            if (crescent > .001F && p.distanceToSqr(cam) < 48*48) {
+                // Same locked heading/cone as the hit test; only the short visual part animates.
+                Vec3 heading = a.combatHeading.yRot((float) CombatProfile.SWEEP_HALF_ANGLE * a.combat.arc(pt));
+                Vec3 center = p.getPosition(pt).add(0, p.getBbHeight()*.64, 0);
+                double length = CombatProfile.sweep(d.activeForm() == SymbioteForm.VENOM).reach();
+                Vec3 end = center.add(heading.scale(length)).add(0, .23 - Math.abs(a.combat.arc(pt))*.31, 0);
+                Vec3 hand = handPos(p, true, pt, end);
+                Vec3 clipped = mc.level.clip(new ClipContext(hand, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getLocation();
+                TendrilRenderer.draw(ps, buffers, cam, hand, clipped, crescent, .09F, time, radius*1.23F, light(mc, hand));
                 drew = true;
             }
             float lash = a.lashExtension(pt);

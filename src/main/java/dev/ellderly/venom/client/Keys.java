@@ -18,6 +18,8 @@ public final class Keys {
     public static final KeyMapping LASH = key("lash", GLFW.GLFW_KEY_V);
     public static final KeyMapping CRAWL = key("crawl", GLFW.GLFW_KEY_H);
     public static final KeyMapping ROAR = key("roar", GLFW.GLFW_KEY_Z);
+    public static final KeyMapping SWEEP = key("sweep", GLFW.GLFW_KEY_J);
+    public static final KeyMapping PLUNGE = key("plunge", GLFW.GLFW_KEY_K);
     public static final KeyMapping DEVOUR = key("devour", GLFW.GLFW_KEY_B);
 
     private static KeyMapping key(String name, int code) {
@@ -33,5 +35,7 @@ public final class Keys {
         event.register(CRAWL);
         event.register(ROAR);
         event.register(DEVOUR);
+        event.register(SWEEP);
+        event.register(PLUNGE);
     }
 }

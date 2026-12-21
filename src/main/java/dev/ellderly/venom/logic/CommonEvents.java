@@ -44,7 +44,10 @@ public final class CommonEvents {
 
     @SubscribeEvent
     public static void onPlayerTick(PlayerTickEvent.Post event) {
-        if (event.getEntity() instanceof ServerPlayer player) SymbioteLogic.tick(player);
+        if (event.getEntity() instanceof ServerPlayer player) {
+            SymbioteLogic.tick(player);
+            Combat.tick(player);
+        }
     }
 
     @SubscribeEvent
@@ -114,7 +117,7 @@ public final class CommonEvents {
         if (!d.bonded || !form.atLeast(SymbioteForm.SUIT)) return;
         float dist = event.getDistance();
         event.setDamageMultiplier(0.0F);
-        if (dist < 6.0F) return;
+        if (dist < 6.0F || Combat.intentionalPlunge(player)) return;
         ServerLevel level = (ServerLevel) player.level();
         BlockState below = level.getBlockState(player.getOnPos());
         if (!below.isAir()) {

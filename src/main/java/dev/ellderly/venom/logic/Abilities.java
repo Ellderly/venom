@@ -32,12 +32,14 @@ public final class Abilities {
 
     public static void use(ServerPlayer player, int ability) {
         SymbioteData d = SymbioteLogic.data(player);
-        if (!d.bonded || !player.isAlive() || player.isSpectator()) return;
+        if (!d.bonded || !player.isAlive() || player.isSpectator() || Combat.active(player)) return;
         switch (ability) {
             case Net.UseAbility.LASH -> lash(player, d);
             case Net.UseAbility.ROAR -> roar(player, d);
             case Net.UseAbility.DEVOUR -> devour(player, d);
             case Net.UseAbility.LEAP -> leap(player, d);
+            case Net.UseAbility.SWEEP -> Combat.start(player, d, false);
+            case Net.UseAbility.PLUNGE -> Combat.start(player, d, true);
             default -> {}
         }
     }

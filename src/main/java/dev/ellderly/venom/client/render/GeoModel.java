@@ -24,6 +24,11 @@ import java.util.Map;
  */
 public final class GeoModel {
     public final ModelPart root;
+    // The bundled emissive atlas only paints the cranium (the first head cube).
+    // Share that immutable baked cube, not a second mesh or an extra full-body draw.
+    private ModelPart eyeShell;
+    public ModelPart eyeShell() { return eyeShell; }
+
     private final Map<String, ModelPart> parts = new HashMap<>();
 
     private GeoModel(ModelPart root) {
@@ -56,17 +61,18 @@ public final class GeoModel {
             Map<String, ModelPart> top = new LinkedHashMap<>();
             GeoModel model = new GeoModel(null);
             for (JsonObject o : byParent.getOrDefault("", List.of())) {
-                top.put(o.get("name").getAsString(), build(o, byParent, tw, th, model.parts));
+                top.put(o.get("name").getAsString(), build(o, byParent, tw, th, model));
             }
             GeoModel result = new GeoModel(new ModelPart(List.of(), top));
             result.parts.putAll(model.parts);
+            result.eyeShell = model.eyeShell;
             return result;
         } catch (java.io.IOException ex) {
             throw new IllegalStateException("Failed to read model " + path, ex);
         }
     }
 
-    private static ModelPart build(JsonObject o, Map<String, List<JsonObject>> byParent, float tw, float th, Map<String, ModelPart> out) {
+    private static ModelPart build(JsonObject o, Map<String, List<JsonObject>> byParent, float tw, float th, GeoModel model) {
         String name = o.get("name").getAsString();
         List<ModelPart.Cube> cubes = new ArrayList<>();
         for (JsonElement ce : o.getAsJsonArray("cubes")) {
@@ -80,14 +86,15 @@ public final class GeoModel {
         }
         Map<String, ModelPart> children = new LinkedHashMap<>();
         for (JsonObject child : byParent.getOrDefault(name, List.of())) {
-            children.put(child.get("name").getAsString(), build(child, byParent, tw, th, out));
+            children.put(child.get("name").getAsString(), build(child, byParent, tw, th, model));
         }
         ModelPart part = new ModelPart(cubes, children);
         JsonArray piv = o.getAsJsonArray("pivot"), rot = o.getAsJsonArray("rot");
         part.setInitialPose(PartPose.offsetAndRotation(piv.get(0).getAsFloat(), piv.get(1).getAsFloat(), piv.get(2).getAsFloat(),
                 rot.get(0).getAsFloat(), rot.get(1).getAsFloat(), rot.get(2).getAsFloat()));
         part.resetPose();
-        out.put(name, part);
+        model.parts.put(name, part);
+        if ("head".equals(name) && !cubes.isEmpty()) model.eyeShell = new ModelPart(List.of(cubes.getFirst()), Map.of());
         return part;
     }
 }

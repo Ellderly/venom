@@ -95,6 +95,11 @@ public class VenomClient {
         while (Keys.LASH.consumeClick()) if (active.canLash() && d.lashCooldown <= 0) PacketDistributor.sendToServer(new Net.UseAbility(Net.UseAbility.LASH));
         while (Keys.ROAR.consumeClick()) if (active.canRoar() && d.roarCooldown <= 0) PacketDistributor.sendToServer(new Net.UseAbility(Net.UseAbility.ROAR));
         while (Keys.DEVOUR.consumeClick()) if (active.canDevour() && d.devourCooldown <= 0) PacketDistributor.sendToServer(new Net.UseAbility(Net.UseAbility.DEVOUR));
+        boolean combatForm = active.atLeast(SymbioteForm.SUIT) && !d.isTransforming() && d.weakened <= 0;
+        while (Keys.SWEEP.consumeClick()) if (combatForm && d.sweepCooldown <= 0)
+            PacketDistributor.sendToServer(new Net.UseAbility(Net.UseAbility.SWEEP));
+        while (Keys.PLUNGE.consumeClick()) if (combatForm && d.plungeCooldown <= 0)
+            PacketDistributor.sendToServer(new Net.UseAbility(Net.UseAbility.PLUNGE));
         while (Keys.FORM_UP.consumeClick()) if (d.bonded && d.form != SymbioteForm.VENOM) PacketDistributor.sendToServer(new Net.RequestForm(d.form.ordinal() + 1));
         while (Keys.FORM_DOWN.consumeClick()) if (d.bonded && d.form != SymbioteForm.HUMAN) PacketDistributor.sendToServer(new Net.RequestForm(d.form.ordinal() - 1));
         while (Keys.FORM_MENU.consumeClick()) if (d.bonded && mc.screen == null) mc.setScreen(new FormWheelScreen());

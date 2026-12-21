@@ -1,6 +1,7 @@
 package dev.ellderly.venom.client;
 
 import dev.ellderly.venom.client.gui.Hud;
+import dev.ellderly.venom.client.render.CombatBeat;
 import dev.ellderly.venom.core.ModRegistry;
 import dev.ellderly.venom.network.Net;
 import net.minecraft.client.Minecraft;
@@ -18,9 +19,12 @@ public final class ClientPayloads {
         if (mc.level == null || mc.player == null) return;
         Entity e = mc.level.getEntity(p.entityId());
         if (e == null) return;
+        if (p.kind() == Net.Fx.SWING_DENIED) {
+            if (e == mc.player) LocalMovement.rejectSwing(mc.player, p.pos());
+            return;
+        }
         ClientAnim anim = e instanceof Player player ? ClientAnim.get(player) : null;
         double dist = e.distanceTo(mc.player);
-        Vec3 mid = e.position().add(0, e.getBbHeight() * 0.6, 0);
         switch (p.kind()) {
             case Net.Fx.ROAR -> {
                 if (anim != null) anim.roarTicks = 46;
@@ -43,6 +47,27 @@ public final class ClientPayloads {
             case Net.Fx.SLAM -> {
                 float power = (float) Math.min(1.0, p.pos().x / 30.0);
                 if (dist < 16) ClientFx.shake((float) ((0.6 + 1.6 * power) * (1.0 - dist / 16.0)));
+            }
+            case Net.Fx.SWEEP_WINDUP, Net.Fx.SWEEP_HIT -> {
+                if (anim == null) break;
+                anim.combatHeading = p.pos();
+                boolean impact = p.kind() == Net.Fx.SWEEP_HIT;
+                anim.combat.start(impact ? CombatBeat.Stage.SWEEP_FOLLOW : CombatBeat.Stage.SWEEP_CHARGE);
+                if (impact && dist < 14) ClientFx.shake((float) (.55 * (1 - dist / 14)));
+            }
+            case Net.Fx.PLUNGE_WINDUP -> {
+                if (anim != null) anim.combat.start(CombatBeat.Stage.PLUNGE_CHARGE);
+            }
+            case Net.Fx.PLUNGE_DROP -> {
+                if (anim != null) anim.combat.start(CombatBeat.Stage.PLUNGE_FALL);
+            }
+            case Net.Fx.PLUNGE_HIT -> {
+                if (anim != null) anim.combat.start(CombatBeat.Stage.PLUNGE_LAND);
+                ClientFx.shockwave(p.pos().add(0, .1, 0), 3);
+                if (dist < 22) ClientFx.shake((float) (2.1 * (1 - dist / 22)));
+            }
+            case Net.Fx.COMBAT_CANCEL -> {
+                if (anim != null) anim.combat.start(CombatBeat.Stage.NONE);
             }
             case Net.Fx.BOND -> {
                 if (e == mc.player) {

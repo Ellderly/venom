@@ -100,8 +100,13 @@ public class SymbioteLayer extends RenderLayer<AbstractClientPlayer, PlayerModel
             ResourceLocation tex = lower == SymbioteForm.SUIT ? SUIT : frame(false, cov);
             if (tex != null) {
                 parent.copyPropertiesTo(suit);
+                suit.body.zRot += anim.torsoRoll(pt);
                 suit.renderToBuffer(poseStack, buffer.getBuffer(RenderType.entityCutoutNoCull(tex)), light, overlay, -1);
-                if (tex == SUIT) suit.renderToBuffer(poseStack, buffer.getBuffer(RenderType.eyes(SUIT_EYES)), FULL_BRIGHT, overlay, -1);
+                if (tex == SUIT) {
+                    VertexConsumer eyes = buffer.getBuffer(RenderType.eyes(SUIT_EYES));
+                    if (player.isBaby()) suit.renderToBuffer(poseStack, eyes, FULL_BRIGHT, overlay, -1);
+                    else suit.head.render(poseStack, eyes, FULL_BRIGHT, overlay);
+                }
             }
         }
 
@@ -111,7 +116,7 @@ public class SymbioteLayer extends RenderLayer<AbstractClientPlayer, PlayerModel
             if (tex != null) {
                 venomModel.setup(parent, anim, age, pt);
                 venomModel.render(poseStack, buffer.getBuffer(RenderType.entityCutoutNoCull(tex)), light, overlay, -1);
-                if (tex == VENOM) venomModel.render(poseStack, buffer.getBuffer(RenderType.eyes(VENOM_EYES)), FULL_BRIGHT, overlay, -1);
+                if (tex == VENOM) venomModel.renderEyes(poseStack, buffer.getBuffer(RenderType.eyes(VENOM_EYES)), FULL_BRIGHT, overlay);
             }
         }
 

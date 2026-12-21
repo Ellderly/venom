@@ -88,16 +88,6 @@ def paint_eye(col, height, smooth, inside, pos, seed):
     return col, height, smooth, core
 
 
-def tooth_paint(fv_root_to_tip, pos, seed):
-    t = fv_root_to_tip
-    col = lerp(np.array([196.0, 178.0, 140.0]), np.array([250.0, 246.0, 232.0]), smoothstep(0.0, 0.75, t)[:, None])
-    streak = (vnoise(pos * np.array([4.0, 0.6, 4.0]), seed) - 0.5) * 22
-    col = col + streak[:, None]
-    gum = smoothstep(0.22, 0.0, t)
-    col = lerp(col, np.array([96.0, 20.0, 26.0]), gum[:, None] * 0.85)
-    return np.clip(col, 0, 255)
-
-
 def flesh(pos, seed, base, dark):
     n = fbm(pos * 0.6, 3, seed)
     wet = smoothstep(0.62, 0.8, fbm(pos * 1.6, 2, seed + 3))
@@ -153,6 +143,27 @@ def write_set(model, tx, name, col, alpha, height, smooth, f0, emis, spread, eye
 # Venom
 # --------------------------------------------------------------------------------------------
 
+def crest_mask(x, y):
+    """Bone-white symbiote mark spanning the sternum, ribs and shoulder blades."""
+    center = np.maximum(
+        1 - np.sqrt((x/.83)**2 + ((y-1.65)/1.12)**2),
+        1 - np.sqrt((x/1.28)**2 + ((y-4.32)/2.12)**2)
+    )
+    dist = np.full(len(x), 20.0)
+    ribs = [
+        [(0.48,1.72),(2.11,0.04),(4.77,-0.61),(6.24,-1.98)],
+        [(0.78,2.66),(2.82,1.79),(5.05,1.87),(7.04,0.43)],
+        [(0.88,3.56),(2.91,3.45),(5.17,4.09),(6.7,3.35)],
+        [(0.82,4.51),(2.58,5.15),(4.15,6.84),(4.99,7.37)],
+    ]
+    for pts in ribs:
+        for i, ((ax,ay),(bx,by)) in enumerate(zip(pts,pts[1:])):
+            t = np.clip(((x-ax)*(bx-ax)+(y-ay)*(by-ay))/((bx-ax)**2+(by-ay)**2),0,1)
+            width = (.47,.40,.32)[i] - t*(.18 if i==2 else .04)
+            dist = np.minimum(dist, np.sqrt((x-ax-(bx-ax)*t)**2+(y-ay-(by-ay)*t)**2)-width)
+    return np.maximum(center*1.1, -dist)
+
+
 def gen_venom(preview_dir=None):
     m = venom_model()
     with open(os.path.join(ROOT, 'geo', 'venom.json'), 'w') as f:
@@ -170,40 +181,63 @@ def gen_venom(preview_dir=None):
     emis = np.zeros(N)
     eyes = np.zeros(N)
 
-    # ---- eyes on the cranium ----
-    head = (part == 'head') & (mat == 'skin') & (pos[:, 1] <= -3.0) & (pos[:, 1] >= -9.0)
-    front = head & (nrm[:, 2] < -0.5) & (np.abs(pos[:, 2] + 4.5) < 0.05)
-    side = head & (np.abs(nrm[:, 0]) > 0.5) & (np.abs(np.abs(pos[:, 0]) - 4.5) < 0.05)
-    s = np.where(front, np.abs(pos[:, 0]), 4.5 + (pos[:, 2] + 4.5))
+    # Shape the sheen with anatomical fibre instead of putting the same bright stripe on every cuboid.
+    firm = (mat == 'armor') | (mat == 'cranium')
+    muscle = mat == 'muscle'
+    fold = fbm(pos*np.array([.43,.23,.40]), 3, 108)
+    ridge = ridged(pos*np.array([.88,.26,.73]), 3, 120)
+    cord = smoothstep(.58,.93,ridge) * smoothstep(.18,.72,fold)
+    gloss = 0.35*fbm(pos*.48+nrm*1.6, 2, 111)
+    col[firm] = col[firm]*.75 + np.stack([5+18*gloss, 7+22*gloss, 10+29*gloss],1)[firm]
+    col[muscle] = col[muscle]*.80 + cord[muscle,None]*np.array([27,32,43])
+    height[firm] = .46 + .25*fold[firm] + .12*ridge[firm]
+    height[muscle] = .30 + .32*cord[muscle] + .20*fold[muscle]
+    smooth[firm] = .86+.11*gloss[firm]
+    smooth[muscle] = .64+.22*cord[muscle]
+    f0[firm | muscle] = .045
+
+    # Eyes sweep up and over both temples. Nothing outside the first cranium cube emits.
+    head = mat == 'cranium'
+    front = head & (nrm[:, 2] < -0.5)
+    side = head & (np.abs(nrm[:, 0]) > 0.5)
+    s = np.where(front, np.abs(pos[:, 0]), 5.0 + (pos[:, 2] + 5.0))
     sel = front | side
-    inside = np.full(N, -1.0)
-    inside[sel] = eye_mask(s[sel], pos[sel, 1], (0.85, -4.05), (0.86, -0.52), 7.9, 1.75, 3)
-    c2, h2, s2, core = paint_eye(col[sel], height[sel], smooth[sel], inside[sel], pos[sel], 11)
-    col[sel], height[sel], smooth[sel] = c2, h2, s2
+    inside = eye_mask(s[sel], pos[sel, 1], (0.58, -4.16), (0.93, -0.37), 8.7, 1.54, 3)
+    c2, h2, s2, core = paint_eye(col[sel], height[sel], smooth[sel], inside, pos[sel], 11)
+    # White ridge along the outer upper edge; the lower edge stays dusky and sharp.
+    outer = smoothstep(-5.1,-7.7,pos[sel,1])*core
+    col[sel], height[sel], smooth[sel] = np.clip(c2+outer[:,None]*np.array([15,12,7]),0,255), h2, s2
     eyes[sel] = core
-    emis[sel] = core * 0.14
+    emis[sel] = core * 0.13
+    below = front & (pos[:, 1] > -4.0)
+    col[below] *= 0.68
+    slit = front & (np.abs(np.abs(pos[:, 0]) - 0.42) < 0.18) & (pos[:, 1] > -4.18) & (pos[:, 1] < -3.08)
+    col[slit] = (3,4,7)
 
-    # brow shadow + nose slits
-    browd = front & (pos[:, 1] > -4.2)
-    col[browd] *= 0.85
-    slit = front & (np.abs(np.abs(pos[:, 0]) - 0.55) < 0.22) & (pos[:, 1] > -3.9) & (pos[:, 1] < -3.15)
-    col[slit] = (4, 4, 6)
+    # Subtle cool folds on the outside of the mouth. Burgundy is confined inside.
+    lip = mat == 'snout'
+    lips = smoothstep(.41,.78,ridge) * lip
+    col[lip] = col[lip]*.58 + lips[lip,None]*np.array([16,12,22])
+    smooth[lip] = .88
+    f0[lip] = .047
 
-    # ---- gums along the lips ----
-    snout = (part == 'head') & (mat == 'skin') & (pos[:, 1] > -3.0) & (pos[:, 1] <= -1.0) & (pos[:, 2] < 0.4)
-    gum = snout & (np.abs(nrm[:, 1]) < 0.5)
-    g = smoothstep(-1.9, -1.05, pos[:, 1]) * gum
-    gcol, _ = flesh(pos, 21, (120, 26, 34), (58, 8, 14))
-    col = lerp(col, gcol, (g * 0.92)[:, None])
-    jawskin = (part == 'jaw') & (mat == 'skin') & (np.abs(nrm[:, 1]) < 0.5)
-    lp = m.parts['jaw'].pivot
-    ly = pos[:, 1] - lp[1]
-    g = smoothstep(0.75, 0.05, ly) * jawskin
-    col = lerp(col, gcol, (g * 0.92)[:, None])
+    # Bone-white mark embossed in the living shell, continuous across separate pectoral cubes.
+    torso = (part == 'body') | np.char.startswith(part, 'pec_')
+    flanks = torso & (np.abs(nrm[:,0]) >= .75)
+    chest = torso & ((np.abs(nrm[:,2])>.72) | flanks)
+    y = pos[:,1] + np.where(nrm[:,2]>.72,.5,0)
+    x = np.abs(pos[:,0]) + np.where(flanks,np.abs(pos[:,2])*.26,0)
+    marks = crest_mask(x,y)
+    fracture = smoothstep(.72,.93,ridged(pos*.76, 2, 174))
+    mark = smoothstep(-.09,.11,marks-.24*fracture)*chest
+    chalk = lerp(np.array([141.,152.,164.]), np.array([222.,226.,228.]), (.28+.72*fold)[:,None])
+    col = lerp(col,chalk,(mark*.985)[:,None])
+    height = lerp(height,.52+.10*ridge,mark)
+    smooth = lerp(smooth,.68+.10*gloss,mark)
 
     # ---- mouth interior ----
     sel = mat == 'mouth'
-    mc, mn = flesh(pos[sel], 31, (112, 18, 28), (36, 4, 9))
+    mc, mn = flesh(pos[sel], 31, (51, 15, 35), (14, 5, 15))
     depth = smoothstep(-5.0, 3.5, pos[sel, 2])
     col[sel] = mc * (1.0 - 0.6 * depth)[:, None]
     height[sel] = 0.3 + 0.2 * mn
@@ -211,11 +245,16 @@ def gen_venom(preview_dir=None):
     f0[sel] = 0.05
 
     # ---- teeth ----
-    for name, t in (('tooth', tx['fv']), ('tooth_up', 1 - tx['fv'])):
+    for name, t in (('tooth', tx['fv']), ('tooth_up', 1-tx['fv']),
+                    ('fang_tip', tx['fv']), ('fang_tip_up', 1-tx['fv'])):
         sel = mat == name
         horiz = np.abs(nrm[:, 1]) > 0.5     # cap faces
-        tt = np.where(horiz, np.where((nrm[:, 1] > 0) == (name == 'tooth'), 1.0, 0.0), t)
-        col[sel] = tooth_paint(tt[sel], pos[sel], 51)
+        tt = np.where(horiz, np.where((nrm[:,1]>0) == (not name.endswith('_up')), 1.0, 0.0), t)
+        tip = name.startswith('fang_tip')
+        surface = .72+.28*tt[sel] if tip else tt[sel]
+        ivory = lerp(np.array([71.,69.,75.]), np.array([230.,224.,205.]), smoothstep(-.24,.92,surface)[:,None])
+        grain = vnoise(pos[sel]*np.array([4.9,.58,4.9]), 51)
+        col[sel] = ivory + (grain-.5)[:,None]*21.0
         height[sel] = 0.6
         smooth[sel] = 0.72
         f0[sel] = 0.05
@@ -223,11 +262,11 @@ def gen_venom(preview_dir=None):
     # ---- tongue ----
     for name in ('tongue', 'tongue_tip'):
         sel = mat == name
-        tc, tn = flesh(pos[sel], 41, (188, 52, 66), (120, 22, 36))
+        tc, tn = flesh(pos[sel], 41, (135, 47, 76), (57, 21, 38))
         groove = smoothstep(0.35, 0.0, np.abs(pos[sel, 0])) * (nrm[sel, 1] < -0.5)
         tc = tc * (1 - 0.45 * groove)[:, None]
         if name == 'tongue_tip':
-            tc = lerp(tc, np.array([214.0, 96.0, 110.0]), 0.35)
+            tc = lerp(tc, np.array([159.0,67.0,96.0]), 0.35)
         col[sel] = tc
         height[sel] = 0.4 + 0.3 * tn
         smooth[sel] = 0.94
@@ -250,7 +289,9 @@ def gen_venom(preview_dir=None):
 
     if preview_dir:
         rgba = np.concatenate([col, alpha[:, None]], 1)
-        Image.fromarray(preview(tx, pos, nrm, rgba, yaw=0.55, pitch=0.12, scale=14, size=(560, 700), center=(0, 7, 0))).save(
+        closed = rgba.copy()
+        closed[np.char.startswith(part, 'tongue'),3] = 0
+        Image.fromarray(preview(tx, pos, nrm, closed, yaw=0.55, pitch=0.12, scale=14, size=(560, 700), center=(0, 7, 0))).save(
             os.path.join(preview_dir, 'venom_front.png'))
         pose = {'jaw': {'rot': (0.75, 0, 0)}, 'tongue0': {'rot': (0.25, 0.1, 0)}, 'tongue2': {'rot': (0.35, -0.3, 0)},
                 'tongue3': {'rot': (-0.3, -0.4, 0)}, 'head': {'rot': (-0.1, 0, 0)}}
@@ -371,23 +412,30 @@ def gen_tendril():
     th, ph = u * 2 * np.pi, v * 2 * np.pi
     R, r = 9.0, 1.6
     pos = np.stack([(R + r * np.cos(th)) * np.cos(ph), (R + r * np.cos(th)) * np.sin(ph), r * np.sin(th)], -1).reshape(-1, 3)
-    strand = smoothstep(0.5, 0.95, ridged(np.stack([np.cos(th) * 2.2, np.sin(th) * 2.2, v * 3 + 0.25 * np.sin(th * 2)], -1).reshape(-1, 3) , 2, 91))
-    n = fbm(pos * 0.9, 3, 93)
-    col = np.array([15.0, 15.0, 21.0]) + strand[:, None] * np.array([34.0, 38.0, 52.0]) + (n[:, None] - 0.5) * 12
-    g = smoothstep(0.68, 0.82, fbm(pos * 1.7, 2, 95))
-    col = col + g[:, None] * np.array([60.0, 66.0, 86.0])
-    img = np.concatenate([np.clip(col, 0, 255), np.full((W * H, 1), 255.0)], 1).reshape(H, W, 4)
-    save(img, 'entity', 'tendril.png')
-    hmap = (0.5 * strand + 0.2 * n).reshape(H, W)
-    dx = (np.roll(hmap, -1, 1) - np.roll(hmap, 1, 1)) * 3
-    dy = (np.roll(hmap, -1, 0) - np.roll(hmap, 1, 0)) * 3
-    ln = np.sqrt(dx * dx + dy * dy + 1)
-    nimg = np.stack([(-dx / ln * 0.5 + 0.5) * 255, (-dy / ln * 0.5 + 0.5) * 255, np.full_like(dx, 255), np.full_like(dx, 255)], -1)
+    # Tile the diffuse and both LabPBR companions in *both* directions. Three raised
+    # marching fibres and a counter-wound hairline read as one living bundle, not metal wire.
+    grain = fbm(pos * 0.62, 3, 93)
+    warp = 0.5 * np.sin(ph + 2*th) + 0.24 * np.sin(2*ph-th)
+    phase = 3*th - ph + warp
+    braid = (0.5 + 0.5*np.cos(phase)) ** 2.6
+    filament = (0.5 + 0.5*np.cos(5*th + 2*ph + 0.33*np.sin(2*th-ph))) ** 11
+    glint = ((0.5 + 0.5*np.cos(phase-.52))**12) * (0.25 + 0.75*grain.reshape(H,W))
+    grain = grain.reshape(H,W)
+    col = np.array([10.,11.,16.]) + braid[...,None]*np.array([23.,25.,36.])
+    col += filament[...,None]*np.array([9.,10.,14.]) + glint[...,None]*np.array([48.,53.,66.])
+    col += (grain[...,None]-.5)*11.
+    save(np.dstack((col, np.full((H,W), 255.0))), 'entity', 'tendril.png')
+    height = 0.56*braid + 0.12*filament + 0.12*grain
+    dx = (np.roll(height, -1, 1) - np.roll(height, 1, 1)) * 2.8
+    dy = (np.roll(height, -1, 0) - np.roll(height, 1, 0)) * 4.0
+    ln = np.sqrt(dx*dx + dy*dy + 1.)
+    nimg = np.stack([(-dx/ln*.5+.5)*255, (-dy/ln*.5+.5)*255,
+                     np.full_like(dx,255), np.full_like(dx,255)], -1)
     save(nimg, 'entity', 'tendril_n.png')
-    simg = np.zeros((H, W, 4))
-    simg[..., 0] = 228
-    simg[..., 1] = 24
-    simg[..., 3] = 255
+    simg = np.zeros((H,W,4))
+    simg[...,0] = 156 + 57*braid + 18*glint
+    simg[...,1] = 19 + 4*filament
+    simg[...,3] = 255
     save(simg, 'entity', 'tendril_s.png')
 
 

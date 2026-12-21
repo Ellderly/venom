@@ -1,5 +1,7 @@
 package dev.ellderly.venom.client;
 
+import dev.ellderly.venom.client.render.CombatBeat;
+import dev.ellderly.venom.client.render.TraversalBeat;
 import dev.ellderly.venom.core.ModRegistry;
 import dev.ellderly.venom.core.MoveState;
 import dev.ellderly.venom.core.SurfaceMath;
@@ -34,6 +36,9 @@ public final class ClientAnim {
     public Vec3 shift = Vec3.ZERO, shiftO = Vec3.ZERO;
     public float centerY, centerYO;
     private float bank;
+    public final TraversalBeat traversal = new TraversalBeat();
+    public final CombatBeat combat = new CombatBeat();
+    public Vec3 combatHeading = Vec3.ZERO;
 
     public float cling, clingO, glide, glideO, swing, swingO;
     public float crawlPhase, crawlPhaseO;
@@ -136,6 +141,9 @@ public final class ClientAnim {
         // crawl cycle is driven by the distance actually travelled
         Vec3 pos = p.position();
         float dist = lastPos == null ? 0 : (float) pos.distanceTo(lastPos);
+        traversal.tick(d.activeForm().canSwing(), ms.swinging(), ms.right(), p.onGround(), special,
+                lastPos == null ? 0 : pos.x-lastPos.x, lastPos == null ? 0 : pos.y-lastPos.y,
+                lastPos == null ? 0 : pos.z-lastPos.z, lastPos == null ? 0 : yawDelta);
         lastPos = pos;
         if (ms.clinging()) {
             crawlPhase += Math.min(dist, 1.0F) * 5.2F;
@@ -147,6 +155,8 @@ public final class ClientAnim {
         }
 
         // one-shot animations
+        if (!d.bonded) combat.start(CombatBeat.Stage.NONE);
+        else combat.tick();
         if (roarTicks > 0) roarTicks--;
         if (biteTicks > 0) biteTicks--;
         if (leapTicks > 0) leapTicks--;
@@ -188,6 +198,7 @@ public final class ClientAnim {
         if (!d.bonded || p.isInvisible()) return;
         Minecraft mc = Minecraft.getInstance();
         if (p == mc.player && mc.options.getCameraType().isFirstPerson()) return;
+        if (mc.getCameraEntity() != null && p.distanceToSqr(mc.getCameraEntity()) > 48 * 48) return;
         RandomSource rnd = p.getRandom();
         double w = p.getBbWidth() * 0.5, h = p.getBbHeight();
         if (d.isTransforming()) {
@@ -203,6 +214,15 @@ public final class ClientAnim {
     }
 
     // ---- lerp helpers used at render time ----
+    /** Only apply roll to the layer-owned body after the vanilla transform has been copied. */
+    public float torsoRoll(float pt) {
+        float line = Mth.lerp(pt, swingO, swing);
+        float turn = Mth.lerp(pt, traversal.oldBank, traversal.bank);
+        float release = Mth.lerp(pt, traversal.oldRelease, traversal.release)*(1-line)
+                *(1-Mth.lerp(pt,clingO,cling))*(1-Mth.lerp(pt,glideO,glide));
+        return line*(turn*.24F-(anchorRight ? .09F : -.09F)) - release*traversal.releasedHand()*.28F;
+    }
+
     public float lashExtension(float pt) {
         if (lashTicks <= 0) return 0.0F;
         float t = 1.0F - (lashTicks - pt) / LASH_TIME;
